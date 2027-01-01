@@ -67,6 +67,15 @@ You need Python 3.10 or newer (developed on 3.14 and 3.15, on Windows) and a bot
 
    Press `Ctrl+C` to stop it.
 
+## Running the tests
+
+```
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests use a temporary database and need no internet or bot token. GitHub Actions runs them on every push.
+
 ## Known limitations
 
 - The bot only works while `bot.py` is running. Run one copy at a time, because Telegram doesn't allow two to poll with the same token.
@@ -74,4 +83,3 @@ You need Python 3.10 or newer (developed on 3.14 and 3.15, on Windows) and a bot
 - Yahoo Finance prices can be delayed, and when a market is closed the bot uses the last available price.
 - Prices are always shown with a `$` sign, even for symbols that trade in another currency.
 - Analyst data comes from Yahoo Finance and is usually missing for crypto and ETFs. It shows analysts' opinions, not advice from the bot.
-- There are no automated tests yet.
