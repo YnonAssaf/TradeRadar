@@ -322,6 +322,14 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# Checks if the price reached the target, in the direction of the alert
+def is_triggered(condition: str, current_price: float, target: float):
+    return (
+        (condition == "above" and current_price >= target) or
+        (condition == "below" and current_price <= target)
+    )
+
+
 # Background job that checks all active alerts
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
     alerts = get_all_alerts()
@@ -375,12 +383,7 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
             if item["failures"] > 0:
                 save_failures(alert_id, 0, False)
 
-            triggered = (
-                (condition == "above" and current_price >= target) or
-                (condition == "below" and current_price <= target)
-            )
-
-            if triggered:
+            if is_triggered(condition, current_price, target):
                 await context.bot.send_message(
                     chat_id=chat_id,
                     text=(
