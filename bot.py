@@ -2,6 +2,7 @@ from telegram import Update
 from telegram.error import Forbidden
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 import yfinance as yf
+import asyncio
 import os
 import sqlite3
 from dotenv import load_dotenv
@@ -78,13 +79,18 @@ def remove_chat_alerts(chat_id: int):
     run_sql("DELETE FROM alerts WHERE chat_id = ?", (chat_id,))
 
 
-# Helper function to fetch the latest price of a stock
-def get_stock_price(symbol: str):
+# Fetches the latest price from Yahoo. This call blocks: it waits for the network
+def fetch_price(symbol: str):
     ticker = yf.Ticker(symbol)
     data = ticker.history(period="1d")
     if data.empty:
         return None
     return float(data["Close"].iloc[-1])
+
+
+# Runs fetch_price in a separate thread, so the bot can do other work meanwhile
+async def get_stock_price(symbol: str):
+    return await asyncio.to_thread(fetch_price, symbol)
 
 
 # Handler for /start
@@ -109,7 +115,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     symbol = context.args[0].upper()
 
     try:
-        current_price = get_stock_price(symbol)
+        current_price = await get_stock_price(symbol)
         if current_price is None:
             await update.message.reply_text(f"Could not find data for symbol: {symbol}")
             return
@@ -135,7 +141,7 @@ async def alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        current_price = get_stock_price(symbol)
+        current_price = await get_stock_price(symbol)
         if current_price is None:
             await update.message.reply_text(f"Could not find data for symbol: {symbol}")
             return
@@ -180,7 +186,7 @@ async def list_alerts(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if symbol not in price_cache:
             try:
-                price_cache[symbol] = get_stock_price(symbol)
+                price_cache[symbol] = await get_stock_price(symbol)
             except Exception as e:
                 print(f"Error fetching price for {symbol} in /list: {e}")
                 price_cache[symbol] = None
@@ -239,23 +245,28 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
 
     print(f"Checking {len(alerts)} active alert(s)...")
 
-    for item in alerts:
-        # The alert may have been removed since this run started
-        alert_id = item["id"]
-        if not alert_exists(alert_id):
-            continue
+    price_cache = {}  # Each symbol is fetched once per run
 
+    for item in alerts:
+        alert_id = item["id"]
         symbol = item["symbol"]
         target = item["target"]
         condition = item["condition"]
         chat_id = item["chat_id"]
 
         # Step 1: get the price. An error counts as "no price"
-        try:
-            current_price = get_stock_price(symbol)
-        except Exception as e:
-            print(f"Error fetching price for {symbol}: {e}")
-            current_price = None
+        if symbol not in price_cache:
+            try:
+                price_cache[symbol] = await get_stock_price(symbol)
+            except Exception as e:
+                print(f"Error fetching price for {symbol}: {e}")
+                price_cache[symbol] = None
+
+        current_price = price_cache[symbol]
+
+        # The alert may have been canceled while we waited for the price
+        if not alert_exists(alert_id):
+            continue
 
         # Step 2: send a message if needed
         try:
@@ -305,7 +316,8 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
 if __name__ == "__main__":
     create_table()
 
-    app = ApplicationBuilder().token(TOKEN).build()
+    # concurrent_updates: a slow command does not hold up the other commands
+    app = ApplicationBuilder().token(TOKEN).concurrent_updates(True).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price))
