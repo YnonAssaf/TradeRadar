@@ -1,4 +1,5 @@
 from telegram import Update
+from telegram.error import Forbidden
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 import yfinance as yf
 import os
@@ -9,6 +10,9 @@ TOKEN = os.getenv("TELEGRAM_TOKEN")
 
 # In-memory list to store active alerts
 alerts = []
+
+# Failed price checks in a row before the user is notified (one check per minute)
+MAX_FAILURES = 10
 
 
 # Helper function to fetch the latest price of a stock
@@ -86,6 +90,8 @@ async def alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "symbol": symbol,
             "target": target_price,
             "condition": condition,
+            "failures": 0,  # Failed price checks in a row
+            "notified": False,  # Was the user told about the failures?
         })
 
         direction_text = "rises above" if condition == "above" else "drops below"
@@ -169,6 +175,11 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# Removes all alerts of a chat (used when the user blocked the bot)
+def remove_chat_alerts(chat_id: int):
+    alerts[:] = [item for item in alerts if item["chat_id"] != chat_id]
+
+
 # Background job that checks all active alerts
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
     if not alerts:
@@ -177,15 +188,42 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
     print(f"Checking {len(alerts)} active alert(s)...")
 
     for item in alerts[:]:
+        # The alert may have been removed since this run started
+        if item not in alerts:
+            continue
+
         symbol = item["symbol"]
         target = item["target"]
         condition = item["condition"]
         chat_id = item["chat_id"]
 
+        # Step 1: get the price. An error counts as "no price"
         try:
             current_price = get_stock_price(symbol)
+        except Exception as e:
+            print(f"Error fetching price for {symbol}: {e}")
+            current_price = None
+
+        # Step 2: send a message if needed
+        try:
             if current_price is None:
+                item["failures"] += 1
+                if item["failures"] >= MAX_FAILURES and not item["notified"]:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            f"No price data for {symbol} right now "
+                            f"(alert target: ${target:.2f}).\n"
+                            "I will keep trying. To remove the alert, "
+                            "use /list and then /cancel <number>."
+                        ),
+                    )
+                    item["notified"] = True
                 continue
+
+            # The price was fetched, so start counting from zero again
+            item["failures"] = 0
+            item["notified"] = False
 
             triggered = (
                 (condition == "above" and current_price >= target) or
@@ -203,6 +241,9 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
                 )
                 alerts.remove(item)
 
+        except Forbidden:
+            print(f"Chat {chat_id} blocked the bot. Removing its alerts.")
+            remove_chat_alerts(chat_id)
         except Exception as e:
             print(f"Error checking alert for {symbol}: {e}")
 
