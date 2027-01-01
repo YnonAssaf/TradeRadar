@@ -10,8 +10,12 @@ from dotenv import load_dotenv
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 
-# The database is one file next to bot.py, so alerts survive a restart
-DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "alerts.db")
+# The database is one file, so alerts survive a restart.
+# Railway sets this variable when a volume (permanent storage) is attached.
+# On a regular computer it doesn't exist, so the file is next to bot.py
+BOT_FOLDER = os.path.dirname(os.path.abspath(__file__))
+DATA_FOLDER = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", BOT_FOLDER)
+DB_FILE = os.path.join(DATA_FOLDER, "alerts.db")
 
 # Failed price checks in a row before the user is notified (one check per minute)
 MAX_FAILURES = 10
