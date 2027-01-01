@@ -97,6 +97,38 @@ async def get_stock_price(symbol: str):
     return await asyncio.to_thread(fetch_price, symbol)
 
 
+# Fetches what analysts say about a stock. Also blocks, like fetch_price.
+# Any part that Yahoo doesn't have is returned as None
+def fetch_analyst_data(symbol: str):
+    ticker = yf.Ticker(symbol)
+    info = ticker.info
+
+    rating = info.get("recommendationKey")  # For example "strong_buy"
+    if rating == "none":
+        rating = None
+
+    # Each row holds the number of analysts per opinion in one month, newest first.
+    # Use the newest month that has any opinions
+    votes = None
+    try:
+        for row in ticker.recommendations.to_dict("records"):
+            buy = row["strongBuy"] + row["buy"]
+            hold = row["hold"]
+            sell = row["sell"] + row["strongSell"]
+            if buy + hold + sell > 0:
+                votes = {"buy": buy, "hold": hold, "sell": sell}
+                break
+    except Exception as e:
+        print(f"No analyst counts for {symbol}: {e}")
+
+    return {
+        "rating": rating,
+        "votes": votes,
+        "target": info.get("targetMeanPrice"),
+        "price": info.get("currentPrice"),
+    }
+
+
 # Handler for /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_name = update.effective_user.first_name
@@ -104,6 +136,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Hey {user_name}!\n"
         "Commands:\n"
         "/price <symbol> - Check current price\n"
+        "/analyst <symbol> - Show what analysts recommend\n"
         "/alert <symbol> <target> - Set a price alert\n"
         "/list - Show active alerts with live prices\n"
         "/cancel <number> - Cancel an alert"
@@ -128,6 +161,54 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text("Error fetching stock data.")
         print(f"Error in /price: {e}")
+
+
+# Handler for /analyst <symbol> - shows what analysts say about a stock
+async def analyst(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /analyst <symbol> (e.g., /analyst AAPL)")
+        return
+
+    symbol = context.args[0].upper()
+
+    try:
+        data = await asyncio.to_thread(fetch_analyst_data, symbol)
+        rating = data["rating"]
+        votes = data["votes"]
+        target = data["target"]
+        current_price = data["price"]
+
+        if not rating and not votes and not target:
+            await update.message.reply_text(
+                f"No analyst data found for {symbol}. "
+                "Analysts usually cover company stocks, not crypto or ETFs."
+            )
+            return
+
+        # Show only the parts that Yahoo has
+        lines = [f"What analysts say about {symbol}:"]
+
+        if rating:
+            lines.append(f"Overall rating: {rating.replace('_', ' ').title()}")
+
+        if votes:
+            lines.append(f"Buy: {votes['buy']} | Hold: {votes['hold']} | Sell: {votes['sell']}")
+
+        if target and current_price:
+            diff_percent = (target - current_price) / current_price * 100
+            lines.append(
+                f"Average price target: ${target:.2f} "
+                f"({diff_percent:+.1f}% from the current ${current_price:.2f})"
+            )
+        elif target:
+            lines.append(f"Average price target: ${target:.2f}")
+
+        lines.append("Source: Yahoo Finance. These are analysts' opinions, not this bot's advice.")
+        await update.message.reply_text("\n".join(lines))
+
+    except Exception as e:
+        await update.message.reply_text("Error fetching analyst data.")
+        print(f"Error in /analyst: {e}")
 
 
 # Handler for /alert <symbol> <target_price>
@@ -325,6 +406,7 @@ if __name__ == "__main__":
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price))
+    app.add_handler(CommandHandler("analyst", analyst))
     app.add_handler(CommandHandler("alert", alert))
     app.add_handler(CommandHandler("list", list_alerts))
     app.add_handler(CommandHandler("cancel", cancel))

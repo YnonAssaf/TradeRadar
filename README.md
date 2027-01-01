@@ -10,6 +10,7 @@ Written in Python with [python-telegram-bot](https://python-telegram-bot.org/), 
 |---|---|---|
 | `/start` | Shows a welcome message and the list of commands | `/start` |
 | `/price <symbol>` | Shows the latest price | `/price AAPL` |
+| `/analyst <symbol>` | Shows what analysts say: overall rating, number of buy, hold and sell opinions, and average price target | `/analyst AAPL` |
 | `/alert <symbol> <target>` | Sets a price alert | `/alert BTC-USD 100000` |
 | `/list` | Shows your alerts, with the current price and the distance to the target | `/list` |
 | `/cancel <number>` | Cancels an alert by its number in `/list` | `/cancel 1` |
@@ -72,4 +73,5 @@ You need Python 3.10 or newer (developed on 3.14 and 3.15, on Windows) and a bot
 - Prices are checked once a minute, so a target that is reached only briefly between two checks can be missed.
 - Yahoo Finance prices can be delayed, and when a market is closed the bot uses the last available price.
 - Prices are always shown with a `$` sign, even for symbols that trade in another currency.
+- Analyst data comes from Yahoo Finance and is usually missing for crypto and ETFs. It shows analysts' opinions, not advice from the bot.
 - There are no automated tests yet.
