@@ -3,16 +3,79 @@ from telegram.error import Forbidden
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 import yfinance as yf
 import os
+import sqlite3
 from dotenv import load_dotenv
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 
-# In-memory list to store active alerts
-alerts = []
+# The database is one file next to bot.py, so alerts survive a restart
+DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "alerts.db")
 
 # Failed price checks in a row before the user is notified (one check per minute)
 MAX_FAILURES = 10
+
+
+# Runs one SQL command and returns the rows it found (if any).
+# Values are passed in params and never written into the SQL text itself
+def run_sql(sql: str, params: tuple = ()):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row  # Lets us write row["symbol"]
+    try:
+        with conn:  # Saves the change, or undoes it if there was an error
+            return conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+
+# Creates the table on the first run. Later runs keep the existing alerts
+def create_table():
+    run_sql("""
+        CREATE TABLE IF NOT EXISTS alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            target REAL NOT NULL,
+            condition TEXT NOT NULL,
+            failures INTEGER NOT NULL DEFAULT 0,  -- Failed price checks in a row
+            notified INTEGER NOT NULL DEFAULT 0   -- 1 if the user was told about them
+        )
+    """)
+
+
+def add_alert(chat_id: int, symbol: str, target: float, condition: str):
+    run_sql(
+        "INSERT INTO alerts (chat_id, symbol, target, condition) VALUES (?, ?, ?, ?)",
+        (chat_id, symbol, target, condition),
+    )
+
+
+def get_all_alerts():
+    return run_sql("SELECT * FROM alerts ORDER BY id")
+
+
+def get_chat_alerts(chat_id: int):
+    return run_sql("SELECT * FROM alerts WHERE chat_id = ? ORDER BY id", (chat_id,))
+
+
+def alert_exists(alert_id: int):
+    return len(run_sql("SELECT id FROM alerts WHERE id = ?", (alert_id,))) > 0
+
+
+def save_failures(alert_id: int, failures: int, notified: bool):
+    run_sql(
+        "UPDATE alerts SET failures = ?, notified = ? WHERE id = ?",
+        (failures, notified, alert_id),
+    )
+
+
+def remove_alert(alert_id: int):
+    run_sql("DELETE FROM alerts WHERE id = ?", (alert_id,))
+
+
+# Removes all alerts of a chat (used when the user blocked the bot)
+def remove_chat_alerts(chat_id: int):
+    run_sql("DELETE FROM alerts WHERE chat_id = ?", (chat_id,))
 
 
 # Helper function to fetch the latest price of a stock
@@ -85,14 +148,7 @@ async def alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"{symbol} is already at ${current_price:.2f}.")
             return
 
-        alerts.append({
-            "chat_id": update.effective_chat.id,
-            "symbol": symbol,
-            "target": target_price,
-            "condition": condition,
-            "failures": 0,  # Failed price checks in a row
-            "notified": False,  # Was the user told about the failures?
-        })
+        add_alert(update.effective_chat.id, symbol, target_price, condition)
 
         direction_text = "rises above" if condition == "above" else "drops below"
         await update.message.reply_text(
@@ -108,7 +164,7 @@ async def alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # Handler for /list - shows all active alerts for the user with live prices
 async def list_alerts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
-    user_alerts = [item for item in alerts if item["chat_id"] == chat_id]
+    user_alerts = get_chat_alerts(chat_id)
 
     if not user_alerts:
         await update.message.reply_text("You have no active alerts.")
@@ -162,34 +218,31 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     chat_id = update.effective_chat.id
-    user_alerts = [item for item in alerts if item["chat_id"] == chat_id]
+    user_alerts = get_chat_alerts(chat_id)
 
     if number < 1 or number > len(user_alerts):
         await update.message.reply_text("No alert with that number. Use /list to see your alerts.")
         return
 
     item = user_alerts[number - 1]
-    alerts.remove(item)
+    remove_alert(item["id"])
     await update.message.reply_text(
         f"Alert canceled: {item['symbol']} at ${item['target']:.2f}."
     )
 
 
-# Removes all alerts of a chat (used when the user blocked the bot)
-def remove_chat_alerts(chat_id: int):
-    alerts[:] = [item for item in alerts if item["chat_id"] != chat_id]
-
-
 # Background job that checks all active alerts
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
+    alerts = get_all_alerts()
     if not alerts:
         return
 
     print(f"Checking {len(alerts)} active alert(s)...")
 
-    for item in alerts[:]:
+    for item in alerts:
         # The alert may have been removed since this run started
-        if item not in alerts:
+        alert_id = item["id"]
+        if not alert_exists(alert_id):
             continue
 
         symbol = item["symbol"]
@@ -207,8 +260,9 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
         # Step 2: send a message if needed
         try:
             if current_price is None:
-                item["failures"] += 1
-                if item["failures"] >= MAX_FAILURES and not item["notified"]:
+                failures = item["failures"] + 1
+                save_failures(alert_id, failures, item["notified"])
+                if failures >= MAX_FAILURES and not item["notified"]:
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=(
@@ -218,12 +272,12 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
                             "use /list and then /cancel <number>."
                         ),
                     )
-                    item["notified"] = True
+                    save_failures(alert_id, failures, True)
                 continue
 
             # The price was fetched, so start counting from zero again
-            item["failures"] = 0
-            item["notified"] = False
+            if item["failures"] > 0:
+                save_failures(alert_id, 0, False)
 
             triggered = (
                 (condition == "above" and current_price >= target) or
@@ -239,7 +293,7 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
                         f"Current price: ${current_price:.2f}"
                     ),
                 )
-                alerts.remove(item)
+                remove_alert(alert_id)
 
         except Forbidden:
             print(f"Chat {chat_id} blocked the bot. Removing its alerts.")
@@ -249,6 +303,8 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
 
 
 if __name__ == "__main__":
+    create_table()
+
     app = ApplicationBuilder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
