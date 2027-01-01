@@ -28,7 +28,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Commands:\n"
         "/price <symbol> - Check current price\n"
         "/alert <symbol> <target> - Set a price alert\n"
-        "/list - Show active alerts with live prices"
+        "/list - Show active alerts with live prices\n"
+        "/cancel <number> - Cancel an alert"
     )
 
 
@@ -142,6 +143,32 @@ async def list_alerts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines))
 
 
+# Handler for /cancel <number> - removes one of the user's alerts
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /cancel <number> (see numbers in /list)")
+        return
+
+    try:
+        number = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("Alert number must be a whole number.")
+        return
+
+    chat_id = update.effective_chat.id
+    user_alerts = [item for item in alerts if item["chat_id"] == chat_id]
+
+    if number < 1 or number > len(user_alerts):
+        await update.message.reply_text("No alert with that number. Use /list to see your alerts.")
+        return
+
+    item = user_alerts[number - 1]
+    alerts.remove(item)
+    await update.message.reply_text(
+        f"Alert canceled: {item['symbol']} at ${item['target']:.2f}."
+    )
+
+
 # Background job that checks all active alerts
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE):
     if not alerts:
@@ -187,6 +214,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("price", price))
     app.add_handler(CommandHandler("alert", alert))
     app.add_handler(CommandHandler("list", list_alerts))
+    app.add_handler(CommandHandler("cancel", cancel))
 
     # Schedule check_alerts to run every 60 seconds
     app.job_queue.run_repeating(check_alerts, interval=60, first=10)
